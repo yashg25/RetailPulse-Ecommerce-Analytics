@@ -1,0 +1,15 @@
+CREATE TABLE IF NOT EXISTS stg_events(source_row_id BIGINT PRIMARY KEY,timestamp_ms BIGINT NOT NULL,visitorid BIGINT NOT NULL,event TEXT NOT NULL,itemid BIGINT,transactionid BIGINT);
+CREATE TABLE IF NOT EXISTS stg_category_tree(categoryid BIGINT PRIMARY KEY,parentid BIGINT);
+CREATE TABLE IF NOT EXISTS dim_visitors(visitor_id BIGINT PRIMARY KEY,first_seen TIMESTAMPTZ,last_seen TIMESTAMPTZ);
+CREATE TABLE IF NOT EXISTS dim_categories(category_id BIGINT PRIMARY KEY,parent_id BIGINT);
+CREATE TABLE IF NOT EXISTS fact_events(source_row_id BIGINT PRIMARY KEY,visitor_id BIGINT NOT NULL REFERENCES dim_visitors(visitor_id),item_id BIGINT,event_ts TIMESTAMPTZ NOT NULL,event_type TEXT NOT NULL CHECK(event_type IN ('view','addtocart','transaction')),transaction_id BIGINT,session_number BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_fact_ts ON fact_events(event_ts);
+CREATE INDEX IF NOT EXISTS ix_fact_session ON fact_events(visitor_id,session_number);
+DROP MATERIALIZED VIEW IF EXISTS mart_daily_kpis;
+CREATE MATERIALIZED VIEW mart_daily_kpis AS SELECT event_ts::date activity_date,COUNT(*) total_events,COUNT(DISTINCT visitor_id) active_visitors,COUNT(DISTINCT(visitor_id,session_number)) active_sessions,COUNT(*) FILTER(WHERE event_type='view') product_views,COUNT(*) FILTER(WHERE event_type='addtocart') add_to_cart_events,COUNT(*) FILTER(WHERE event_type='transaction') purchase_events,COUNT(DISTINCT visitor_id) FILTER(WHERE event_type='transaction') purchasers,COUNT(DISTINCT transaction_id) FILTER(WHERE event_type='transaction' AND transaction_id IS NOT NULL) transactions FROM fact_events GROUP BY 1;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_daily_date ON mart_daily_kpis(activity_date);
+DROP MATERIALIZED VIEW IF EXISTS mart_funnel;
+CREATE MATERIALIZED VIEW mart_funnel AS WITH s AS(SELECT visitor_id,session_number,MIN(event_ts) FILTER(WHERE event_type='view') v,MIN(event_ts) FILTER(WHERE event_type='addtocart') c,MIN(event_ts) FILTER(WHERE event_type='transaction') p FROM fact_events GROUP BY 1,2) SELECT COUNT(*) FILTER(WHERE v IS NOT NULL) view_sessions,COUNT(*) FILTER(WHERE v IS NOT NULL AND c>v) view_then_cart_sessions,COUNT(*) FILTER(WHERE c IS NOT NULL AND p>c) cart_then_purchase_sessions,COUNT(*) FILTER(WHERE v IS NOT NULL AND c>v AND p>c) completed_funnel_sessions FROM s;
+DROP MATERIALIZED VIEW IF EXISTS mart_product_performance;
+CREATE MATERIALIZED VIEW mart_product_performance AS SELECT item_id,COUNT(*) FILTER(WHERE event_type='view') views,COUNT(*) FILTER(WHERE event_type='addtocart') carts,COUNT(*) FILTER(WHERE event_type='transaction') purchase_events,COUNT(DISTINCT visitor_id) unique_visitors FROM fact_events WHERE item_id IS NOT NULL GROUP BY item_id;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_product_item ON mart_product_performance(item_id);
